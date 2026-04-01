@@ -1,0 +1,99 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ap_user
+      POSTGRES_PASSWORD: ap_pass
+      POSTGRES_DB: ap_process
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ap_user -d ap_process"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  mailhog:
+    image: mailhog/mailhog
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
+
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ap_user:ap_pass@postgres:5432/ap_process
+      DATABASE_URL_SYNC: postgresql://ap_user:ap_pass@postgres:5432/ap_process
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: local
+      APP_ENV: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: celery -A app.workers.celery_app.celery_app worker --loglevel=info -Q ingestion,ocr,ai,validation,approval,erp
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ap_user:ap_pass@postgres:5432/ap_process
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: .
+    command: celery -A app.workers.celery_app.celery_app beat --loglevel=info
+    volumes:
+      - .:/app
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ap_user:ap_pass@postgres:5432/ap_process
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+
+  flower:
+    build: .
+    command: celery -A app.workers.celery_app.celery_app flower --port=5555
+    ports:
+      - "5555:5555"
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+
+volumes:
+  postgres_data:
+  uploads:
